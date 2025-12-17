@@ -1,0 +1,21 @@
+{
+  "name": "tongxun",
+  "version": "1.0.0",
+  "description": "即时通信系统前端",
+  "author": "",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",            
+    "build": "vite build",
+    "serve": "vite preview"
+  },
+  "dependencies": {
+    "vue": "^3.2.0",
+    "vue-router": "^4.0.0",
+    "axios": "^1.5.0"
+  },
+  "devDependencies": {
+    "vite": "^4.3.0",
+    "@vitejs/plugin-vue": "^4.0.0"
+  }
+}

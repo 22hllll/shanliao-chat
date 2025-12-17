@@ -1,0 +1,776 @@
+<template>
+  <div class="chat-app">
+    <h2>WebRTC 视频/语音通话</h2>
+
+    <!-- 用户信息 -->
+    <div class="user-info">
+      <span>当前用户 ID：{{ userId }}</span>
+      <span class="call-status">通话状态：{{ callStatus }}</span>
+    </div>
+
+    <!-- 铃声音频标签 -->
+    <audio ref="ringtone" src="/ringtone.mp3" preload="auto"></audio>
+
+    <!-- 好友列表 -->
+    <div class="friends-section">
+      <h3>好友列表</h3>
+      <div class="friend-list">
+        <div v-if="friends.length === 0">好友列表为空或加载中...</div>
+        <div
+          v-for="friend in friends"
+          :key="friend.id"
+          :class="['friend-item', { selected: peerId === friend.id }]"
+          @click="selectFriend(friend)"
+        >
+          <span :class="['status-indicator', friend.is_online ? 'online' : 'offline']"></span>
+          {{ friend.nickname || friend.username }} (ID: {{ friend.id }})
+          <span v-if="friend.is_online" class="online-text">[在线]</span>
+          <span v-else class="offline-text">[离线]</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 通话类型选择 -->
+    <div class="call-settings">
+      <label>通话类型：</label>
+      <label><input type="radio" value="video" v-model="callType" /> 视频通话</label>
+      <label><input type="radio" value="audio" v-model="callType" /> 语音通话</label>
+    </div>
+
+    <!-- 通话控制区 -->
+    <div class="call-controls">
+      <span>通话对象：{{ selectedFriendText }}</span>
+      <button class="btn primary" @click="startCall">发起通话</button>
+      <button class="btn danger" @click="hangUp">挂断</button>
+      <button v-if="isCalling" class="btn" @click="toggleMic">
+        {{ micEnabled ? "关闭麦克风" : "开启麦克风" }}
+      </button>
+      <button v-if="isCalling && callType === 'video'" class="btn" @click="toggleCamera">
+        {{ cameraEnabled ? "关闭摄像头" : "开启摄像头" }}
+      </button>
+    </div>
+
+    <!-- 视频区域 -->
+    <div class="video-section">
+      <div class="video-container">
+        <div class="video-box">
+          <h3>本地视频</h3>
+          <video ref="localVideo" autoplay muted playsinline></video>
+        </div>
+        <div class="video-box">
+          <h3>远程视频</h3>
+          <video ref="remoteVideo" autoplay playsinline></video>
+        </div>
+      </div>
+      <!-- 通话时间在视频旁边 -->
+      <div v-if="isCalling && callDuration" class="call-timer">
+        ⏱ {{ formattedDuration }}
+      </div>
+    </div>
+
+    <!-- 🔴 已删除：界面日志输出模块 -->
+  </div>
+</template>
+
+<script>
+import { useOnlineStatus } from '@/composables/useOnlineStatus';
+
+export default {
+  name: "VideoCallPage",
+  data() {
+    return {
+      BACKEND_URL: import.meta.env.VITE_API_BASE,          // ✅ 来自 env
+      WS_BASE_URL: import.meta.env.VITE_WS_PRIVATE_URL,    // ✅ 来自 env
+      socket: null,
+      userId: null,
+      peerId: null,
+      friends: [],
+      blockedUsers: [],
+      callType: "video",
+      localStream: null,
+      pc: null,
+      cacheIceCandidates: [],
+      callStatus: "未通话",
+      isCalling: false,
+
+      // 🔴 已删除：logMessages（不再需要存储日志用于界面渲染）
+      
+      // ✅ 新增
+      callDuration: 0,
+      timer: null,
+      micEnabled: true,
+      cameraEnabled: true,
+      
+      // 全局在线状态管理
+      onlineStatusCleanup: null,
+    };
+  },
+  setup() {
+    const { initOnlineWS, addStatusListener, getUserOnlineStatus, updateFriends } = useOnlineStatus();
+    
+    return {
+      initOnlineWS,
+      addStatusListener,
+      getUserOnlineStatus,
+      updateFriends
+    };
+  },
+  computed: {
+    selectedFriendText() {
+      const friend = this.friends.find((f) => f.id === this.peerId);
+      return friend
+        ? `${friend.nickname || friend.username} (ID: ${friend.id})`
+        : "未选择";
+    },
+    formattedDuration() {
+      const mins = String(Math.floor(this.callDuration / 60)).padStart(2, "0");
+      const secs = String(this.callDuration % 60).padStart(2, "0");
+      return `${mins}:${secs}`;
+    },
+  },
+  mounted() {
+    this.userId = localStorage.getItem("userId");
+    if (!this.userId) {
+      alert("未检测到登录信息，请先登录！");
+      this.$router.push("/login");
+      return;
+    }
+    
+    // 从路由参数获取通话信息
+    const { peerId, callType, autoCall } = this.$route.query;
+    if (peerId) {
+      this.peerId = parseInt(peerId);
+    }
+    if (callType) {
+      this.callType = callType;
+    }
+    
+    // 确保在线状态连接已初始化（如果 App.vue 中未初始化）
+    this.initOnlineWS();
+    
+    // 设置在线状态监听器
+    this.setupOnlineStatusListener();
+    
+    this.connectWS();
+    this.loadFriends().then(() => {
+      // 在好友列表加载完成后，检查是否需要自动发起通话
+      if (autoCall === 'true' && this.peerId) {
+        // 等待一小段时间让组件完全初始化
+        setTimeout(() => {
+          this.startCall();
+        }, 1000);
+      }
+    });
+  },
+  methods: {
+    // 设置全局在线状态监听器
+    setupOnlineStatusListener() {
+      this.onlineStatusCleanup = this.addStatusListener((type, data) => {
+        if (type === 'batch_update') {
+          // 批量更新在线状态
+          this.friends.forEach(f => f.is_online = false);
+          data.forEach(user => {
+            const friend = this.friends.find(f => f.id === user.user_id);
+            if (friend) friend.is_online = user.online;
+          });
+        } else if (type === 'single_update') {
+          // 单个用户状态更新
+          const friend = this.friends.find(f => f.id === data.user_id);
+          if (friend) friend.is_online = data.online;
+        }
+      });
+    },
+    // ✅ 通话计时功能
+    startTimer() {
+      this.callDuration = 0;
+      if (this.timer) clearInterval(this.timer);
+      this.timer = setInterval(() => {
+        this.callDuration++;
+      }, 1000);
+    },
+    stopTimer() {
+      if (this.timer) {
+        clearInterval(this.timer);
+        this.timer = null;
+      }
+      this.callDuration = 0;
+    },
+
+    // ✅ 麦克风开关
+    toggleMic() {
+      if (this.localStream) {
+        this.localStream.getAudioTracks().forEach((track) => {
+          track.enabled = !track.enabled;
+          this.micEnabled = track.enabled;
+          // 🔵 改为控制台输出
+          console.log(track.enabled ? "🎤 麦克风已开启" : "🎤 麦克风已关闭");
+        });
+      }
+    },
+
+    // ✅ 摄像头开关
+    toggleCamera() {
+      if (this.localStream) {
+        this.localStream.getVideoTracks().forEach((track) => {
+          track.enabled = !track.enabled;
+          this.cameraEnabled = track.enabled;
+          // 🔵 改为控制台输出
+          console.log(track.enabled ? "📹 摄像头已开启" : "📹 摄像头已关闭");
+        });
+      }
+    },
+
+    playRingtone() {
+      const audio = this.$refs.ringtone;
+      if (audio) {
+        audio.loop = true;
+        audio.play().catch((err) => {
+          // 🔵 改为控制台输出
+          console.log("⚠️ 铃声播放失败：" + err);
+        });
+      }
+    },
+    stopRingtone() {
+      const audio = this.$refs.ringtone;
+      if (audio) {
+        audio.pause();
+        audio.currentTime = 0;
+      }
+    },
+
+    // 🔴 重构log方法：从“界面显示”改为“控制台输出”
+    log(msg) {
+      // 直接输出到浏览器控制台（支持字符串、JSON等格式）
+      console.log(msg);
+      // 🔴 已删除：原界面日志拼接和滚动逻辑
+    },
+
+    updateCallStatus(status) {
+      this.callStatus = status;
+    },
+
+    async connectWS() {
+      if (!this.userId) return;
+      const wsUrl = `${this.WS_BASE_URL}${this.userId}/`;
+      this.socket = new WebSocket(wsUrl);
+
+      this.socket.onopen = () => {
+        this.log(`✅ WebSocket 已连接：用户 ${this.userId}`);
+      };
+
+      this.socket.onmessage = async (event) => {
+        const data = JSON.parse(event.data);
+        
+        // 详细的调试日志
+        console.log(`📨 收到WebSocket原始数据:`, event.data);
+        console.log(`📝 解析后的消息对象:`, {
+          type: data.type,
+          from_user_id: data.from_user_id,
+          to_user_id: data.to_user_id,
+          timestamp: new Date().toISOString()
+        });
+        
+        // 日志优化：JSON格式用console.log直接打印对象，更易读
+        this.log(`📩 收到消息：`);
+        this.log(JSON.stringify(data, null, 2));
+
+        if (data.type === "offer") {
+          if (this.isCalling) {
+            this.sendSignal("call_end", { message: "对方正忙" });
+            alert(`📞 用户 ${data.from_user_id} 发起通话，但您当前已有通话`);
+            return;
+          }
+          
+          // 获取来电用户信息
+          const caller = this.friends.find(f => f.id === data.from_user_id);
+          const callerName = caller ? (caller.nickname || caller.username) : `用户 ${data.from_user_id}`;
+          
+          this.playRingtone();
+
+          // 自动跳转到VideoCall页面接听来电
+          if (this.$route.name !== 'VideoCall') {
+            // 如果不在VideoCall页面，先跳转到VideoCall页面
+            this.$router.push({
+              name: 'VideoCall',
+              query: {
+                peerId: data.from_user_id,
+                callType: data.data.callType || 'video',
+                incomingCall: 'true',
+                callerName: callerName
+              }
+            });
+            return;
+          }
+
+          const accept = confirm(`📞 来自 ${callerName} 的通话请求，是否接听？`);
+          this.peerId = data.from_user_id;
+          await this.initLocalStream();
+          await this.createPeerConnection();
+          await this.pc.setRemoteDescription(new RTCSessionDescription(data.data));
+          await this.processCachedIceCandidates();
+
+          if (accept) {
+            const answer = await this.pc.createAnswer();
+            await this.pc.setLocalDescription(answer);
+            this.sendSignal("answer", answer);
+            this.isCalling = true;
+            this.updateCallStatus(`与 ${callerName} 通话中`);
+            this.log("✅ 已接听来电");
+            this.stopRingtone();
+            this.startTimer(); // ✅ 开始计时
+
+            if (this.callType === "audio" && this.localStream) {
+              this.localStream.getVideoTracks().forEach(track => {
+                const sender = this.pc.getSenders().find(s => s.track === track);
+                if (sender) this.pc.removeTrack(sender);
+                track.stop();
+                this.log("📹 已彻底移除摄像头（语音通话模式）");
+              });
+              if (this.$refs.localVideo) {
+                this.$refs.localVideo.srcObject = null;
+                this.$refs.localVideo.style.display = "none";
+              }
+            }
+          } else {
+            this.sendSignal("call_end", { message: "拒绝接听" });
+            this.log("❌ 已拒绝通话");
+            this.stopRingtone();
+          }
+        } else if (data.type === "answer") {
+          await this.pc.setRemoteDescription(new RTCSessionDescription(data.data));
+          await this.processCachedIceCandidates();
+          this.isCalling = true;
+          this.updateCallStatus(`与 ${this.peerId} 通话中`);
+          this.startTimer();
+        } else if (data.type === "ice" && data.data) {
+          if (this.pc && this.pc.remoteDescription && this.pc.remoteDescription.type) {
+            try {
+              await this.pc.addIceCandidate(new RTCIceCandidate(data.data));
+              this.log("✅ 添加 ICE candidate 成功");
+            } catch (err) {
+              this.log("❌ 添加 ICE 失败：" + err);
+            }
+          } else {
+            this.cacheIceCandidates.push(data.data);
+            this.log("⚠️ 缓存 ICE candidate");
+          }
+        } else if (data.type === "call_end") {
+          alert(`📴 对方（用户 ${data.from_user_id}）已挂断通话`);
+          this.log(`📴 对方（${data.from_user_id}）已挂断通话，原因：${data.data?.message || "未说明"}`);
+          this.stopRingtone();
+          this.cleanup();
+        }
+      };
+
+      this.socket.onclose = () => {
+        this.log("❌ WebSocket 已关闭");
+        this.stopRingtone();
+        if (this.isCalling) this.cleanup();
+      };
+      this.socket.onerror = (e) => {
+        this.log("⚠️ WebSocket 错误：" + e.message);
+      };
+    },
+
+    async loadFriends() {
+      try {
+        const res = await fetch(`${this.BACKEND_URL}/get_friends_and_blocked/`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: parseInt(this.userId) }),
+        });
+        const data = await res.json();
+        if (data.status === "success") {
+          this.friends = data.friends.map(friend => ({
+            ...friend,
+            // 从全局状态获取在线状态
+            is_online: this.getUserOnlineStatus(friend.id)
+          }));
+          this.blockedUsers = data.blocked;
+          
+          // 更新全局好友列表
+          this.updateFriends(this.friends);
+          
+          this.log(`✅ 已加载 ${this.friends.length} 位好友`);
+          
+          // 如果有peerId，自动选中对应的好友
+          if (this.peerId) {
+            const selectedFriend = this.friends.find(f => f.id === this.peerId);
+            if (selectedFriend) {
+              this.selectFriend(selectedFriend);
+            }
+          }
+        } else {
+          this.log("❌ 加载好友失败: " + data.message);
+        }
+      } catch (err) {
+        this.log("❌ 请求好友列表出错: " + err);
+      }
+    },
+
+    selectFriend(friend) {
+      if (this.isCalling) return alert("当前已有通话中，无法切换通话对象");
+      this.peerId = friend.id;
+    },
+
+    async initLocalStream() {
+      if (this.localStream) {
+        this.localStream.getTracks().forEach((track) => track.stop());
+        this.localStream = null;
+        this.$refs.localVideo.srcObject = null;
+      }
+      const constraints =
+        this.callType === "audio"
+          ? { audio: true, video: false }
+          : { audio: true, video: { facingMode: "user" } };
+      try {
+        this.localStream = await navigator.mediaDevices.getUserMedia(constraints);
+        this.$refs.localVideo.srcObject = this.localStream;
+        this.$refs.localVideo.style.display = this.callType === "audio" ? "none" : "block";
+        this.log(`🎥 本地流已获取，类型：${this.callType}`);
+      } catch (err) {
+        this.log(`❌ 获取本地流失败：${err.message}`);
+        alert(`获取音视频权限失败：${err.message}，请检查浏览器权限设置`);
+        throw err;
+      }
+    },
+
+    // ✅ 带 TURN 的 PeerConnection
+    async createPeerConnection() {
+      if (this.pc) this.pc.close();
+      this.pc = new RTCPeerConnection({
+        iceServers: [
+          { urls: "stun:stun.l.google.com:19302" },
+          { urls: "stun:stun1.l.google.com:19302" },
+          {
+            urls: "turn:frp-ski.com:22520",
+            username: "test",
+            credential: "123456",
+          },
+        ],
+      });
+
+      if (this.localStream) {
+        this.localStream.getTracks().forEach((track) => this.pc.addTrack(track, this.localStream));
+      }
+
+      this.pc.ontrack = (event) => {
+        this.$refs.remoteVideo.srcObject = event.streams[0];
+        this.$refs.remoteVideo.style.display = this.callType === "audio" ? "none" : "block";
+        this.log("📹 收到远端视频流");
+      };
+
+      this.pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          // 发送给对方
+          this.sendSignal("ice", event.candidate);
+
+          // 打印 candidate 内容
+          const c = event.candidate;
+          this.log(`📤 发送 ICE 候选：${JSON.stringify(c.toJSON(), null, 2)}`);
+
+          // 判断类型
+          if (c.candidate.includes("typ host")) {
+            this.log("→ 类型: host (直连 P2P)");
+          } else if (c.candidate.includes("typ srflx")) {
+            this.log("→ 类型: srflx (STUN 公网 IP)");
+          } else if (c.candidate.includes("typ relay")) {
+            this.log("→ 类型: relay (TURN 服务器)");
+          }
+        }
+      };
+
+      this.pc.onconnectionstatechange = () => {
+        this.log(`🔌 PeerConnection 状态：${this.pc.connectionState}`);
+        if (["disconnected", "failed", "closed"].includes(this.pc.connectionState) && this.isCalling) {
+          alert("📴 对方已挂断通话");
+          this.cleanup();
+        }
+      };
+
+      this.pc.oniceconnectionstatechange = () => {
+        this.log(`❄️ ICE 连接状态：${this.pc.iceConnectionState}`);
+      };
+    },
+
+
+    async processCachedIceCandidates() {
+      for (const candidate of this.cacheIceCandidates) {
+        try {
+          await this.pc.addIceCandidate(new RTCIceCandidate(candidate));
+          this.log("✅ 添加缓存 ICE candidate 成功");
+        } catch (e) {
+          this.log(`❌ 添加缓存 ICE 失败：${e.message}`);
+        }
+      }
+      this.cacheIceCandidates = [];
+    },
+
+    async startCall() {
+      if (this.isCalling) return alert("当前已有通话进行中，无法发起新通话");
+      if (!this.peerId) return alert("请先从好友列表中选择通话对象");
+
+      this.cleanup();
+
+      try {
+        await this.initLocalStream();
+        await this.createPeerConnection();
+
+        const offer = await this.pc.createOffer({
+          offerToReceiveAudio: true,
+          offerToReceiveVideo: this.callType === "video",
+        });
+        await this.pc.setLocalDescription(offer);
+
+        this.sendSignal("offer", offer);
+        this.isCalling = true;
+        this.updateCallStatus(`与 ${this.peerId} 通话中（等待接听）`);
+        this.log("📞 已向对方发送通话请求");
+        this.startTimer(); // ✅ 开始计时（发起时就启动）
+      } catch (err) {
+        this.log(`❌ 发起通话失败：${err.message}`);
+        this.cleanup();
+        alert(`发起通话失败：${err.message}`);
+      }
+    },
+
+    sendSignal(type, data) {
+      if (!this.peerId) {
+        this.log("⚠️ 未选择通话对象，无法发送信令");
+        return;
+      }
+      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+        this.log("⚠️ WebSocket未连接，无法发送信令");
+        alert("WebSocket连接已断开，请刷新页面重试");
+        return;
+      }
+
+      const signalData = {
+        type,
+        to_user_id: parseInt(this.peerId),
+        from_user_id: parseInt(this.userId),
+        data: {
+          ...data,
+          callType: this.callType // 在信令中包含通话类型
+        },
+      };
+      
+      // 添加详细的调试日志
+      console.log(`📝 准备发送信令:`, {
+        type: signalData.type,
+        to_user_id: signalData.to_user_id,
+        from_user_id: signalData.from_user_id,
+        dataType: typeof signalData.data,
+        timestamp: new Date().toISOString()
+      });
+      
+      const signalDataString = JSON.stringify(signalData);
+      console.log(`📡 实际发送的JSON字符串:`, signalDataString);
+      
+      this.socket.send(signalDataString);
+      this.log(`📤 发送信令：类型=${type}，目标用户=${this.peerId}`);
+    },
+
+    hangUp() {
+      if (!this.isCalling) return alert("当前无正在进行的通话，无需挂断");
+
+      this.sendSignal("call_end", {
+        message: "主动挂断通话",
+        from_user: this.userId,
+      });
+
+      this.cleanup();
+      this.stopRingtone();
+      alert("📴 已成功挂断通话");
+    },
+
+    cleanup() {
+      this.isCalling = false;
+      this.updateCallStatus("未通话");
+      this.cacheIceCandidates = [];
+      this.stopTimer(); // ✅ 停止计时
+
+      if (this.pc) {
+        this.pc.close();
+        this.pc = null;
+        this.log("🔌 已关闭 PeerConnection");
+      }
+
+      if (this.localStream) {
+        this.localStream.getTracks().forEach((track) => {
+          track.stop();
+          this.log(`🎤/📹 已停止本地${track.kind}轨道`);
+        });
+        this.localStream = null;
+        this.$refs.localVideo.srcObject = null;
+        this.$refs.localVideo.style.display = "none";
+      }
+
+      if (this.$refs.remoteVideo.srcObject) {
+        this.$refs.remoteVideo.srcObject.getTracks().forEach((track) => {
+          track.stop();
+          this.log(`🎤/📹 已停止远程${track.kind}轨道`);
+        });
+        this.$refs.remoteVideo.srcObject = null;
+        this.$refs.remoteVideo.style.display = "none";
+      }
+
+      this.log("✅ 通话资源已完全清理");
+    },
+  },
+  beforeUnmount() {
+    // 清理在线状态监听器
+    if (this.onlineStatusCleanup) {
+      this.onlineStatusCleanup();
+    }
+    
+    // 清理通话相关资源
+    this.cleanup();
+  },
+};
+</script>
+
+<style scoped>
+/* 样式部分无修改，保持原代码不变 */
+.chat-app {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 20px;
+  font-family: Arial, sans-serif;
+}
+
+/* 用户信息 */
+.user-info {
+  margin: 15px 0;
+  padding: 10px;
+  background-color: #f8f9fa;
+  border-radius: 5px;
+}
+
+/* 好友列表 */
+.friend-list {
+  margin: 10px 0;
+}
+.friend-item {
+  padding: 8px 12px;
+  border: 1px solid #ddd;
+  margin-bottom: 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  transition: background 0.2s, transform 0.2s;
+}
+.friend-item:hover {
+  background-color: #f1f9ff;
+  transform: translateX(3px);
+}
+.friend-item.selected {
+  background-color: #d1ecf1;
+  border-color: #17a2b8;
+}
+
+/* 在线状态指示 */
+.status-indicator {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-right: 8px;
+}
+.status-indicator.online {
+  background-color: #28a745;
+}
+.status-indicator.offline {
+  background-color: #dc3545;
+}
+
+/* 视频区域：默认电脑端左右排列 */
+.video-container {
+  display: flex;
+  gap: 20px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.video-box video {
+  width: 300px;
+  height: 225px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+  object-fit: cover;
+}
+
+/* 手机端（小屏）上下排列 */
+@media (max-width: 768px) {
+  .video-container {
+    flex-direction: column;
+    align-items: center;
+  }
+  .video-box video {
+    width: 90%;
+    height: auto;
+    max-height: 300px;
+  }
+}
+
+/* 🔴 已删除：日志样式（.log-box） */
+
+/* 通话按钮区 */
+.call-controls {
+  margin: 15px 0;
+}
+.call-controls button {
+  margin-right: 10px;
+}
+
+/* 通用按钮样式 */
+.btn {
+  padding: 8px 16px;
+  border-radius: 6px;
+  border: none;
+  font-size: 14px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+}
+.btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 8px rgba(0,0,0,0.15);
+}
+
+/* 主要按钮（发起通话） */
+.btn.primary {
+  background-color: #007bff;
+  color: #fff;
+}
+.btn.primary:hover {
+  background-color: #0069d9;
+}
+
+/* 危险按钮（挂断） */
+.btn.danger {
+  background-color: #dc3545;
+  color: #fff;
+}
+.btn.danger:hover {
+  background-color: #c82333;
+}
+
+/* 功能按钮（麦克风/摄像头切换） */
+.btn:not(.primary):not(.danger) {
+  background-color: #e9ecef;
+  color: #333;
+}
+.btn:not(.primary):not(.danger):hover {
+  background-color: #dee2e6;
+}
+
+/* 通话计时器 */
+.call-timer {
+  font-weight: bold;
+  margin-top: 10px;
+  font-size: 16px;
+  color: #007bff;
+}
+</style>

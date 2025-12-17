@@ -1,0 +1,41 @@
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Python
+__pycache__/
+*.pyc
+venv/
+env/
+
+# Node.js
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+
+# 构建产物
+dist/
+build/
+*.exe
+
+# 数据库
+*.db
+*.sqlite3
+*.sqlite
+
+# 环境变量
+.env
+.env.local
+
+# 日志
+logs/
+*.log
+
+# 操作系统
+.DS_Store
+Thumbs.db
+
+# 测试
+.coverage
+htmlcov/

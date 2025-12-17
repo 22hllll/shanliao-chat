@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+    <meta name="description" content="汕聊 - 现代化即时通信应用，支持文字聊天、语音通话、视频通话等功能" />
+    <meta name="keywords" content="即时通信,聊天软件,视频通话,语音通话,WebRTC" />
+    <meta name="author" content="汕聊团队" />
+    <meta name="theme-color" content="#667eea" />
+    
+    <!-- Open Graph / Facebook -->
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="汕聊 - 现代化即时通信" />
+    <meta property="og:description" content="支持文字聊天、语音通话、视频通话的现代化即时通信应用" />
+    <meta property="og:image" content="/og-image.png" />
+    
+    <!-- Twitter -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="汕聊 - 现代化即时通信" />
+    <meta name="twitter:description" content="支持文字聊天、语音通话、视频通话的现代化即时通信应用" />
+    <meta name="twitter:image" content="/twitter-image.png" />
+    
+    <!-- PWA 配置 -->
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="汕聊" />
+    
+    <!-- 图标 -->
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    
+    <!-- 预加载关键资源 -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    
+    <!-- 页面标题 -->
+    <title>汕聊 - 现代化即时通信</title>
+    
+    <!-- 加载动画样式 -->
+    <style>
+      /* 页面加载动画 */
+      .app-loading {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        z-index: 9999;
+        transition: opacity 0.5s ease;
+      }
+      
+      .loading-logo {
+        font-size: 4rem;
+        margin-bottom: 2rem;
+        animation: bounce 2s infinite;
+      }
+      
+      .loading-text {
+        color: white;
+        font-size: 1.5rem;
+        font-weight: 600;
+        margin-bottom: 2rem;
+        text-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
+      }
+      
+      .loading-spinner {
+        width: 40px;
+        height: 40px;
+        border: 3px solid rgba(255, 255, 255, 0.3);
+        border-top: 3px solid white;
+        border-radius: 50%;
+        animation: spin 1s linear infinite;
+      }
+      
+      @keyframes spin {
+        0% { transform: rotate(0deg); }
+        100% { transform: rotate(360deg); }
+      }
+      
+      @keyframes bounce {
+        0%, 20%, 50%, 80%, 100% {
+          transform: translateY(0);
+        }
+        40% {
+          transform: translateY(-10px);
+        }
+        60% {
+          transform: translateY(-5px);
+        }
+      }
+      
+      /* 隐藏加载动画 */
+      .app-loading.hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 加载动画 -->
+    <div id="app-loading" class="app-loading">
+      <div class="loading-logo">💬</div>
+      <div class="loading-text">汕聊</div>
+      <div class="loading-spinner"></div>
+    </div>
+    
+    <!-- Vue 应用挂载点 -->
+    <div id="app"></div>
+
+    <!-- 加载完成后隐藏动画 -->
+    <script>
+      window.addEventListener('load', function() {
+        setTimeout(function() {
+          const loading = document.getElementById('app-loading');
+          if (loading) {
+            loading.classList.add('hidden');
+            setTimeout(function() {
+              loading.remove();
+            }, 500);
+          }
+        }, 800);
+      });
+    </script>
+
+    <!-- 引入 Vite 启动脚本 -->
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
